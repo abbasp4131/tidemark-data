@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: tidemark-data-api
+    runtime: python
+    buildCommand: pip install -r backend/requirements.txt
+    startCommand: uvicorn backend.api.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.0"
+      - key: SEC_USER_AGENT
+        value: "Tidemark Data research@tidemarkdata.com"
+      - key: API_HOST
+        value: "0.0.0.0"
+      - key: DB_PATH
+        value: "data/tidemark.db"
+    disk:
+      name: tidemark-data
+      mountPath: /opt/render/project/src/data
+      sizeGB: 1
+    healthCheckPath: /health
+    autoDeploy: true
+    plan: free

@@ -1,0 +1,91 @@
+name: Daily Data Collection
+
+on:
+  schedule:
+    # 2:00 PM UTC, Monday–Friday
+    - cron: '0 14 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      dataset:
+        description: 'Dataset to collect (insider, 13f, all)'
+        required: false
+        default: 'all'
+      lookback_days:
+        description: 'Days to look back'
+        required: false
+        default: '5'
+
+jobs:
+  collect:
+    name: Collect SEC Data
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r backend/requirements.txt
+
+      - name: Create data directory
+        run: mkdir -p data
+
+      - name: Run insider transaction collector
+        if: ${{ github.event.inputs.dataset == 'insider' || github.event.inputs.dataset == 'all' || github.event_name == 'schedule' }}
+        run: |
+          python scripts/backfill.py \
+            --dataset insider \
+            --days ${{ github.event.inputs.lookback_days || '5' }}
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT || 'Tidemark Data research@tidemarkdata.com' }}
+          DB_PATH: data/tidemark.db
+
+      - name: Run cluster detection
+        if: ${{ github.event.inputs.dataset == 'insider' || github.event.inputs.dataset == 'all' || github.event_name == 'schedule' }}
+        run: |
+          python -c "
+          from backend.processors.cluster_detector import detect_and_store_clusters
+          clusters = detect_and_store_clusters()
+          print(f'Detected {len(clusters)} clusters')
+          "
+        env:
+          DB_PATH: data/tidemark.db
+
+      - name: Run 13F collector (Fridays only)
+        if: ${{ (github.event.inputs.dataset == '13f' || github.event.inputs.dataset == 'all') && (github.event_name == 'workflow_dispatch' || contains(fromJSON('["4"]'), format('{0}', github.event.schedule_day_of_week))) }}
+        run: |
+          python scripts/backfill.py \
+            --dataset 13f \
+            --days 60
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT || 'Tidemark Data research@tidemarkdata.com' }}
+          DB_PATH: data/tidemark.db
+
+      - name: Upload database artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tidemark-db-${{ github.run_number }}
+          path: data/tidemark.db
+          retention-days: 7
+
+      - name: Report collection status
+        if: always()
+        run: |
+          python -c "
+          from backend.database.connection import get_connection
+          conn = get_connection('data/tidemark.db')
+          insider = conn.execute('SELECT COUNT(*) FROM insider_transactions').fetchone()[0]
+          congress = conn.execute('SELECT COUNT(*) FROM congressional_trades').fetchone()[0]
+          holdings = conn.execute('SELECT COUNT(*) FROM institutional_holdings').fetchone()[0]
+          print(f'DB Status: {insider} insider txns | {congress} congress trades | {holdings} holdings')
+          conn.close()
+          "
+        env:
+          DB_PATH: data/tidemark.db
