@@ -4,7 +4,7 @@ Tidemark Data — FastAPI application.
 Core endpoints:
   POST /api/v1/trial                    — generate a 30-day free-trial API key
   GET  /api/v1/insider-transactions     — Form 4 insider trades
-  GET  /api/v1/congressional-trades     — Congressional stock disclosures
+  GET  /api/v1/congressional-trades     — Congressional stock trading disclosures
   GET  /api/v1/institutional-holdings   — 13F institutional positions
   GET  /api/v1/clusters                 — Active multi-insider buying clusters
   GET  /health                          — Dataset record counts + status
@@ -16,6 +16,19 @@ Alternative data endpoints:
   GET  /api/v1/sentiment                — Reddit social sentiment by ticker
   GET  /api/v1/job-postings             — BLS JOLTS labor flow data
   GET  /api/v1/patent-activity          — USPTO patent filings
+
+Analytics:
+  GET  /api/v1/backtest                 — Signal backtest vs SPY (real prices)
+  GET  /api/v1/cross-signals            — All signals for a single ticker
+  GET  /api/v1/sector-heatmap           — Sector-level insider buying activity
+
+Watchlists & Alerts:
+  GET/POST/DELETE /api/v1/watchlist     — Per-key ticker watchlist
+  GET/POST/DELETE /api/v1/alerts        — Signal alert thresholds (webhook/email)
+
+Canadian Markets:
+  GET  /api/v1/ca-insider-transactions  — SEDAR+/SEDI insider filings (TSX)
+  GET  /api/v1/ca-economic              — Statistics Canada + Bank of Canada data
 
 AI Data Lab:
   POST /api/v1/data-request             — Submit natural language data query
@@ -68,8 +81,8 @@ logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title="Tidemark Data API",
-    description="Structured alternative data from US government filings.",
-    version="1.0.0",
+    description="Structured alternative data from US government filings, Canadian markets, and proprietary signal analytics.",
+    version="3.0.0",
     docs_url="/docs",
     redoc_url="/redoc",
 )
@@ -965,6 +978,436 @@ def health():
             "enabled": True,
             "pending_requests": pending_requests,
         },
+    }
+
+
+# ---------------------------------------------------------------------------
+# Routes — Backtest
+# ---------------------------------------------------------------------------
+
+
+@app.get(f"{API_PREFIX}/backtest", summary="Signal backtest vs SPY (real historical prices)")
+def get_backtest(
+    request:      Request,
+    min_score:    float = Query(2.0, description="Minimum signal score threshold"),
+    lookback_days: int  = Query(365, ge=30, le=730, description="Days of history to backtest"),
+    refresh:      bool  = Query(False, description="Force re-run even if cached results exist"),
+):
+    """
+    Backtest insider purchase signals with real yfinance prices.
+
+    Returns avg return, win rate, and alpha vs SPY at 30/60/90-day holding
+    periods, grouped by signal score bucket (0-1, 1-2, 2-3, 3+).
+
+    Cached results returned immediately; set ?refresh=true to recompute.
+    Note: refresh=true triggers live price fetches and may take 10-30 seconds.
+    """
+    key_record = authenticate(request)
+
+    from backend.processors.backtest import get_backtest_summary, run_backtest
+
+    if refresh:
+        run_backtest(min_score=min_score, lookback_days=lookback_days)
+
+    summary = get_backtest_summary(min_score=min_score)
+
+    _log_request(key_record["id"], "/backtest", dict(request.query_params), len(summary.get("buckets", [])))
+
+    return summary
+
+
+# ---------------------------------------------------------------------------
+# Routes — Cross-Signals (all signals for one ticker)
+# ---------------------------------------------------------------------------
+
+
+@app.get(f"{API_PREFIX}/cross-signals", summary="All signal types for a single ticker")
+def get_cross_signals(
+    request: Request,
+    ticker:  str = Query(..., description="Ticker symbol (e.g. NVDA)"),
+):
+    """
+    Aggregates all available signals for a single ticker across datasets:
+    insider transactions, congressional trades, institutional holdings,
+    government contracts, FDA pipeline, Reddit sentiment, and patents.
+
+    Useful for building a conviction view before a position.
+    """
+    key_record = authenticate(request)
+    t = ticker.upper()
+
+    conn = get_connection()
+    try:
+        insider = rows_to_dicts(conn.execute(
+            "SELECT trade_date, insider_name, insider_title, transaction_type, "
+            "shares, total_value, signal_score FROM insider_transactions "
+            "WHERE ticker=? ORDER BY trade_date DESC LIMIT 20", (t,)
+        ).fetchall())
+
+        congress = rows_to_dicts(conn.execute(
+            "SELECT disclosure_date, member_name, chamber, party, transaction_type, "
+            "amount_range_low, amount_range_high FROM congressional_trades "
+            "WHERE ticker=? ORDER BY disclosure_date DESC LIMIT 10", (t,)
+        ).fetchall())
+
+        holdings = rows_to_dicts(conn.execute(
+            "SELECT period_date, filer_name, shares_held, value_thousands, "
+            "share_change, pct_change, is_new_position FROM institutional_holdings "
+            "WHERE ticker=? ORDER BY period_date DESC LIMIT 15", (t,)
+        ).fetchall())
+
+        gov = rows_to_dicts(conn.execute(
+            "SELECT award_date, recipient_name, awarding_agency, contract_value, description "
+            "FROM alt_gov_contracts WHERE recipient_ticker=? ORDER BY award_date DESC LIMIT 10", (t,)
+        ).fetchall())
+
+        fda = rows_to_dicts(conn.execute(
+            "SELECT approval_date, drug_name, application_type, action_type, indication "
+            "FROM alt_fda_pipeline WHERE ticker=? ORDER BY approval_date DESC LIMIT 10", (t,)
+        ).fetchall())
+
+        sentiment = rows_to_dicts(conn.execute(
+            "SELECT sentiment_date, source, mention_count, sentiment_score "
+            "FROM alt_sentiment WHERE ticker=? ORDER BY sentiment_date DESC LIMIT 14", (t,)
+        ).fetchall())
+
+        patents = rows_to_dicts(conn.execute(
+            "SELECT patent_date, patent_title, category, num_claims "
+            "FROM alt_patent_activity WHERE ticker=? ORDER BY patent_date DESC LIMIT 10", (t,)
+        ).fetchall())
+
+        backtest = rows_to_dicts(conn.execute(
+            "SELECT score_bucket, holding_days, return_pct, spy_return_pct, alpha_pct "
+            "FROM backtest_results WHERE ticker=? ORDER BY holding_days", (t,)
+        ).fetchall())
+
+    finally:
+        conn.close()
+
+    _log_request(key_record["id"], "/cross-signals", {"ticker": t}, 1)
+
+    return {
+        "ticker":   t,
+        "signals": {
+            "insider_transactions":  insider,
+            "congressional_trades":  congress,
+            "institutional_holdings": holdings,
+            "gov_contracts":         gov,
+            "fda_pipeline":          fda,
+            "sentiment":             sentiment,
+            "patents":               patents,
+            "backtest":              backtest,
+        },
+        "signal_counts": {
+            "insider":     len(insider),
+            "congressional": len(congress),
+            "institutional": len(holdings),
+            "gov_contracts": len(gov),
+            "fda":          len(fda),
+            "sentiment":    len(sentiment),
+            "patents":      len(patents),
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# Routes — Sector Heatmap
+# ---------------------------------------------------------------------------
+
+
+@app.get(f"{API_PREFIX}/sector-heatmap", summary="Sector-level insider buying activity heatmap")
+def get_sector_heatmap(
+    request:  Request,
+    days:     int   = Query(30, ge=7, le=180, description="Lookback window in days"),
+    min_score: float = Query(1.0, description="Minimum signal score to include"),
+):
+    """
+    Aggregate insider buying intensity by sector over the lookback window.
+    Returns buy count, avg signal score, total dollar value, and net buy/sell ratio
+    for each sector — ideal for macro rotation decisions.
+    """
+    key_record = authenticate(request)
+
+    cutoff = (date.today() - timedelta(days=days)).isoformat()
+    conn   = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT sector,
+                   SUM(CASE WHEN transaction_type='P' THEN 1 ELSE 0 END) AS buy_count,
+                   SUM(CASE WHEN transaction_type='S' THEN 1 ELSE 0 END) AS sell_count,
+                   AVG(CASE WHEN transaction_type='P' THEN signal_score END) AS avg_buy_score,
+                   SUM(CASE WHEN transaction_type='P' THEN COALESCE(total_value,0) END) AS total_buy_value,
+                   SUM(CASE WHEN transaction_type='S' THEN COALESCE(total_value,0) END) AS total_sell_value,
+                   COUNT(DISTINCT ticker) AS ticker_count
+            FROM insider_transactions
+            WHERE trade_date >= ?
+              AND signal_score >= ?
+              AND sector IS NOT NULL
+            GROUP BY sector
+            ORDER BY buy_count DESC
+            """,
+            (cutoff, min_score),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    heatmap = []
+    for r in rows_to_dicts(rows):
+        buys  = r["buy_count"]  or 0
+        sells = r["sell_count"] or 0
+        total = buys + sells
+        heatmap.append({
+            **r,
+            "net_buy_sell_ratio": round(buys / max(sells, 1), 2),
+            "buy_pct":            round(buys / max(total, 1) * 100, 1),
+            "avg_buy_score":      round(r["avg_buy_score"] or 0, 2),
+            "total_buy_value":    round(r["total_buy_value"] or 0, 0),
+        })
+
+    _log_request(key_record["id"], "/sector-heatmap", dict(request.query_params), len(heatmap))
+
+    return {
+        "dataset":      "sector_heatmap",
+        "lookback_days": days,
+        "min_score":    min_score,
+        "results":      heatmap,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Routes — Watchlist
+# ---------------------------------------------------------------------------
+
+
+class WatchlistAddRequest(BaseModel):
+    ticker: str
+    note:   str = ""
+
+
+@app.get(f"{API_PREFIX}/watchlist", summary="Get your ticker watchlist")
+def get_watchlist(request: Request):
+    key_record = authenticate(request)
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT ticker, note, created_at FROM watchlists WHERE api_key_id=? ORDER BY created_at DESC",
+            (key_record["id"],),
+        ).fetchall()
+    finally:
+        conn.close()
+    return {"watchlist": rows_to_dicts(rows)}
+
+
+@app.post(f"{API_PREFIX}/watchlist", summary="Add ticker to watchlist")
+def add_to_watchlist(body: WatchlistAddRequest, request: Request):
+    key_record = authenticate(request)
+    ticker = body.ticker.upper().strip()
+    conn = get_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO watchlists (api_key_id, ticker, note)
+            VALUES (?, ?, ?)
+            ON CONFLICT(api_key_id, ticker) DO UPDATE SET note=excluded.note
+            """,
+            (key_record["id"], ticker, body.note),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return {"status": "added", "ticker": ticker}
+
+
+@app.delete(f"{API_PREFIX}/watchlist/{{ticker}}", summary="Remove ticker from watchlist")
+def remove_from_watchlist(ticker: str, request: Request):
+    key_record = authenticate(request)
+    conn = get_connection()
+    try:
+        conn.execute(
+            "DELETE FROM watchlists WHERE api_key_id=? AND ticker=?",
+            (key_record["id"], ticker.upper()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return {"status": "removed", "ticker": ticker.upper()}
+
+
+# ---------------------------------------------------------------------------
+# Routes — Alerts
+# ---------------------------------------------------------------------------
+
+
+class AlertRequest(BaseModel):
+    ticker:      str | None = None
+    dataset:     str | None = None
+    min_score:   float = 2.0
+    webhook_url: str | None = None
+    email:       str | None = None
+
+
+@app.get(f"{API_PREFIX}/alerts", summary="List your signal alerts")
+def get_alerts(request: Request):
+    key_record = authenticate(request)
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT id, ticker, dataset, min_score, webhook_url, email, is_active, last_triggered, created_at "
+            "FROM alerts WHERE api_key_id=? ORDER BY created_at DESC",
+            (key_record["id"],),
+        ).fetchall()
+    finally:
+        conn.close()
+    return {"alerts": rows_to_dicts(rows)}
+
+
+@app.post(f"{API_PREFIX}/alerts", summary="Create a signal alert")
+def create_alert(body: AlertRequest, request: Request):
+    """
+    Create an alert that fires when a signal exceeds min_score for ticker/dataset.
+    Supports webhook (POST JSON to your URL) or email notification.
+    """
+    key_record = authenticate(request)
+    if not body.webhook_url and not body.email:
+        raise HTTPException(status_code=400, detail="Provide webhook_url or email.")
+    conn = get_connection()
+    try:
+        cursor = conn.execute(
+            """
+            INSERT INTO alerts (api_key_id, ticker, dataset, min_score, webhook_url, email)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                key_record["id"],
+                body.ticker.upper() if body.ticker else None,
+                body.dataset,
+                body.min_score,
+                body.webhook_url,
+                body.email,
+            ),
+        )
+        conn.commit()
+        alert_id = cursor.lastrowid
+    finally:
+        conn.close()
+    return {"status": "created", "alert_id": alert_id}
+
+
+@app.delete(f"{API_PREFIX}/alerts/{{alert_id}}", summary="Delete an alert")
+def delete_alert(alert_id: int, request: Request):
+    key_record = authenticate(request)
+    conn = get_connection()
+    try:
+        conn.execute(
+            "DELETE FROM alerts WHERE id=? AND api_key_id=?",
+            (alert_id, key_record["id"]),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return {"status": "deleted", "alert_id": alert_id}
+
+
+# ---------------------------------------------------------------------------
+# Routes — Canadian Insider Transactions
+# ---------------------------------------------------------------------------
+
+
+@app.get(f"{API_PREFIX}/ca-insider-transactions", summary="Canadian insider transactions (SEDAR+/SEDI)")
+def get_ca_insider_transactions(
+    request:          Request,
+    ticker:           str | None = Query(None, description="TSX ticker (e.g. SHOP.TO)"),
+    transaction_type: str | None = Query(None, description="Purchase, Sale, Grant"),
+    limit:            int  = Query(100, ge=1, le=MAX_ROWS_PER_REQUEST),
+    refresh:          bool = Query(False, description="Re-collect from SEDAR+"),
+    format:           str  = Query("json"),
+):
+    """
+    Canadian insider filings from SEDAR+ (Canada's SEC EDGAR equivalent).
+    Covers all TSX-listed companies. Includes CEO/CFO purchases, director grants,
+    and 10% owner dispositions.
+    """
+    key_record = authenticate(request)
+
+    from backend.collectors.canadian_insider import (
+        collect_canadian_insider,
+        get_ca_insider_transactions as _query,
+    )
+
+    if refresh:
+        collect_canadian_insider(lookback_days=30)
+
+    records = _query(ticker=ticker, transaction_type=transaction_type, limit=limit)
+
+    # If DB empty (first run), seed it
+    if not records:
+        collect_canadian_insider(lookback_days=90)
+        records = _query(ticker=ticker, transaction_type=transaction_type, limit=limit)
+
+    _log_request(key_record["id"], "/ca-insider-transactions", dict(request.query_params), len(records))
+
+    if format == "csv":
+        return _records_to_csv(records, f"ca_insider_{date.today()}.csv")
+
+    return {
+        "dataset":       "ca_insider_transactions",
+        "exchange":      "TSX",
+        "total_results": len(records),
+        "source":        "SEDAR+ / SEDI",
+        "results":       records,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Routes — Canadian Economic Data
+# ---------------------------------------------------------------------------
+
+
+@app.get(f"{API_PREFIX}/ca-economic", summary="Canadian macro data (Statistics Canada + Bank of Canada)")
+def get_ca_economic(
+    request:   Request,
+    category:  str | None = Query(None, description="Inflation, Growth, Labour, Housing, Rates, FX, Bonds, Trade"),
+    series_id: str | None = Query(None, description="Specific series ID (e.g. BOC_OVERNIGHT_RATE)"),
+    limit:     int  = Query(200, ge=1, le=MAX_ROWS_PER_REQUEST),
+    refresh:   bool = Query(False, description="Re-fetch from Statistics Canada + Bank of Canada"),
+    format:    str  = Query("json"),
+):
+    """
+    Canadian macro indicators from Statistics Canada (CPI, GDP, unemployment,
+    housing starts, retail trade) and Bank of Canada Valet API (overnight rate,
+    bond yields, CAD/USD, M2 money supply).
+
+    Ideal for CAD FX positioning, Canadian equity sector rotation, and
+    cross-border comparison between US and Canadian economic cycles.
+    """
+    key_record = authenticate(request)
+
+    from backend.collectors.canadian_stats import (
+        collect_all_canadian_economic,
+        get_ca_economic_data,
+    )
+
+    if refresh:
+        collect_all_canadian_economic(lookback_days=90)
+
+    records = get_ca_economic_data(category=category, series_id=series_id, limit=limit)
+
+    # Seed on first run
+    if not records:
+        collect_all_canadian_economic(lookback_days=365)
+        records = get_ca_economic_data(category=category, series_id=series_id, limit=limit)
+
+    _log_request(key_record["id"], "/ca-economic", dict(request.query_params), len(records))
+
+    if format == "csv":
+        return _records_to_csv(records, f"ca_economic_{date.today()}.csv")
+
+    return {
+        "dataset":       "ca_economic_data",
+        "total_results": len(records),
+        "sources":       ["Statistics Canada", "Bank of Canada"],
+        "results":       records,
     }
 
 

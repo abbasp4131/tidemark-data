@@ -165,6 +165,37 @@ AI_LAB_DATASETS = [
 CORS_ORIGINS = ["*"]
 
 # ---------------------------------------------------------------------------
+# Canadian data sources
+# ---------------------------------------------------------------------------
+STATCAN_API      = "https://www150.statcan.gc.ca/t1/tbl1/en"
+BOC_VALET_API    = "https://www.bankofcanada.ca/valet"
+SEDARPLUS_SEARCH = "https://efts.sedarplus.ca/registrant-search/registrants"
+
+# Canadian tickers tracked (TSX-listed)
+CA_TICKER_META: dict[str, dict] = {
+    "RY.TO":   {"name": "Royal Bank of Canada",        "sector": "Financials",      "exchange": "TSX"},
+    "TD.TO":   {"name": "Toronto-Dominion Bank",       "sector": "Financials",      "exchange": "TSX"},
+    "SHOP.TO": {"name": "Shopify Inc.",                "sector": "Technology",      "exchange": "TSX"},
+    "BN.TO":   {"name": "Brookfield Corporation",      "sector": "Financials",      "exchange": "TSX"},
+    "CNQ.TO":  {"name": "Canadian Natural Resources",  "sector": "Energy",          "exchange": "TSX"},
+    "SU.TO":   {"name": "Suncor Energy",               "sector": "Energy",          "exchange": "TSX"},
+    "ABX.TO":  {"name": "Barrick Gold",                "sector": "Materials",       "exchange": "TSX"},
+    "ENB.TO":  {"name": "Enbridge Inc.",               "sector": "Energy",          "exchange": "TSX"},
+    "BCE.TO":  {"name": "BCE Inc.",                    "sector": "Communication",   "exchange": "TSX"},
+    "MFC.TO":  {"name": "Manulife Financial",          "sector": "Financials",      "exchange": "TSX"},
+    "CP.TO":   {"name": "Canadian Pacific Kansas City","sector": "Industrials",     "exchange": "TSX"},
+    "CNR.TO":  {"name": "Canadian National Railway",   "sector": "Industrials",     "exchange": "TSX"},
+    "WCN.TO":  {"name": "Waste Connections",           "sector": "Industrials",     "exchange": "TSX"},
+    "ATD.TO":  {"name": "Alimentation Couche-Tard",    "sector": "Consumer Staples","exchange": "TSX"},
+    "CSU.TO":  {"name": "Constellation Software",      "sector": "Technology",      "exchange": "TSX"},
+    "TRI.TO":  {"name": "Thomson Reuters",             "sector": "Technology",      "exchange": "TSX"},
+    "BAM.TO":  {"name": "Brookfield Asset Management", "sector": "Financials",      "exchange": "TSX"},
+    "AEM.TO":  {"name": "Agnico Eagle Mines",          "sector": "Materials",       "exchange": "TSX"},
+    "WPM.TO":  {"name": "Wheaton Precious Metals",     "sector": "Materials",       "exchange": "TSX"},
+    "TFII.TO": {"name": "TFI International",           "sector": "Industrials",     "exchange": "TSX"},
+}
+
+# ---------------------------------------------------------------------------
 # Ticker → sector/market-cap enrichment (static fallback map)
 # Updated periodically; gaps are left NULL.
 # ---------------------------------------------------------------------------

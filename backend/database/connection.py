@@ -275,6 +275,98 @@ CREATE INDEX IF NOT EXISTS idx_patent_ticker         ON alt_patent_activity(tick
 CREATE INDEX IF NOT EXISTS idx_patent_date           ON alt_patent_activity(patent_date);
 CREATE INDEX IF NOT EXISTS idx_data_requests_status  ON data_requests(status);
 CREATE INDEX IF NOT EXISTS idx_data_requests_key     ON data_requests(api_key_id);
+
+-- -----------------------------------------------------------------------
+-- Backtest Results Cache
+-- -----------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS backtest_results (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_date        DATE NOT NULL,
+    min_score       REAL NOT NULL,
+    score_bucket    TEXT NOT NULL,
+    ticker          TEXT,
+    trade_date      DATE,
+    holding_days    INTEGER NOT NULL,
+    entry_price     REAL,
+    exit_price      REAL,
+    return_pct      REAL,
+    spy_return_pct  REAL,
+    alpha_pct       REAL,
+    created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- -----------------------------------------------------------------------
+-- Canadian Insider Transactions (SEDI / SEDAR+)
+-- -----------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS ca_insider_transactions (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    filing_id       TEXT UNIQUE,
+    filing_date     DATE NOT NULL,
+    trade_date      DATE,
+    ticker          TEXT,
+    company_name    TEXT,
+    insider_name    TEXT,
+    insider_title   TEXT,
+    transaction_type TEXT,
+    shares          REAL,
+    price_per_share REAL,
+    total_value     REAL,
+    exchange        TEXT DEFAULT 'TSX',
+    source_url      TEXT,
+    collected_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- -----------------------------------------------------------------------
+-- Canadian Economic Data (Statistics Canada + Bank of Canada)
+-- -----------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS ca_economic_data (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    series_id       TEXT NOT NULL,
+    series_name     TEXT,
+    category        TEXT,
+    period_date     DATE NOT NULL,
+    value           REAL,
+    unit            TEXT,
+    source          TEXT,
+    collected_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(series_id, period_date)
+);
+
+-- -----------------------------------------------------------------------
+-- Watchlists (per API key)
+-- -----------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS watchlists (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    api_key_id  INTEGER REFERENCES api_keys(id),
+    ticker      TEXT NOT NULL,
+    note        TEXT,
+    created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(api_key_id, ticker)
+);
+
+-- -----------------------------------------------------------------------
+-- Alerts (signal notifications)
+-- -----------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS alerts (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    api_key_id      INTEGER REFERENCES api_keys(id),
+    ticker          TEXT,
+    dataset         TEXT,
+    min_score       REAL,
+    webhook_url     TEXT,
+    email           TEXT,
+    is_active       INTEGER DEFAULT 1,
+    last_triggered  TIMESTAMP,
+    created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_backtest_bucket   ON backtest_results(score_bucket);
+CREATE INDEX IF NOT EXISTS idx_backtest_date     ON backtest_results(run_date);
+CREATE INDEX IF NOT EXISTS idx_ca_insider_ticker ON ca_insider_transactions(ticker);
+CREATE INDEX IF NOT EXISTS idx_ca_insider_date   ON ca_insider_transactions(filing_date);
+CREATE INDEX IF NOT EXISTS idx_ca_econ_series    ON ca_economic_data(series_id);
+CREATE INDEX IF NOT EXISTS idx_watchlist_key     ON watchlists(api_key_id);
+CREATE INDEX IF NOT EXISTS idx_alerts_key        ON alerts(api_key_id);
 """
 
 
