@@ -462,7 +462,7 @@ function AIDataLab({ apiKey }) {
   const [plan, setPlan]     = useState(null);
   const [error, setError]   = useState("");
   const pollRef             = useRef(null);
-  const API_BASE            = import.meta.env.VITE_API_URL || "http://localhost:8000";
+  const API_BASE            = import.meta.env.VITE_API_URL || "https://tidemark-data.onrender.com";
 
   const submit = async () => {
     if (!query.trim()) return;
@@ -1119,7 +1119,7 @@ function TrialModal({ onClose, onKeyGenerated }) {
   const [apiKey, setApiKey]   = useState("");
   const [copied, setCopied]   = useState(false);
 
-  const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
+  const API_BASE = import.meta.env.VITE_API_URL || "https://tidemark-data.onrender.com";
 
   const handleSubmit = async (e) => {
     e.preventDefault();

@@ -164,7 +164,7 @@ function MiniTable({ rows, cols, colorFn }) {
 export default function TearSheet() {
   const ticker  = (getParam("ticker") || "NVDA").toUpperCase();
   const apiKey  = getParam("api_key");
-  const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
+  const API_BASE = import.meta.env.VITE_API_URL || "https://tidemark-data.onrender.com";
 
   const [signals,  setSignals]  = useState(null);
   const [backtest, setBacktest] = useState(null);
